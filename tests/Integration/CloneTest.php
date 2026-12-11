@@ -303,7 +303,7 @@ final class CloneTest extends WP_UnitTestCase {
 		$actions = Plugin::row_actions( array(), $post );
 		$this->assertArrayHasKey( 'shakewell_clone', $actions );
 		$this->assertArrayHasKey( 'shakewell_draft', $actions );
-		$this->assertStringContainsString( 'shakewell_clone_posts_', $actions['shakewell_clone'] );
+		$this->assertStringContainsString( 'action=shakewell_clone_posts', $actions['shakewell_clone'] );
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
 		$this->assertSame( array(), Plugin::row_actions( array(), $post ) );
 	}
@@ -323,6 +323,6 @@ final class CloneTest extends WP_UnitTestCase {
 		$GLOBALS['post'] = get_post( $this->original() );
 		Plugin::block_editor();
 		$this->assertTrue( wp_script_is( 'shakewell-clone-posts-editor', 'enqueued' ) );
-		$this->assertStringContainsString( 'copyUrl', (string) wp_scripts()->print_inline_script( 'shakewell-clone-posts-editor', 'before', false ) );
+		$this->assertStringContainsString( 'copyUrl', implode( '', (array) wp_scripts()->get_data( 'shakewell-clone-posts-editor', 'before' ) ) );
 	}
 }
