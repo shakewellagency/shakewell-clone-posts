@@ -16,9 +16,10 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Plugin {
 
-	private const ACTION = 'shakewell_clone_posts';
-	private const BULK   = 'shakewell_clone_posts_bulk';
-	private const NOTICE = 'shakewell_clone_posts_done';
+	private const ACTION  = 'shakewell_clone_posts';
+	private const BULK    = 'shakewell_clone_posts_bulk';
+	private const NOTICE  = 'shakewell_clone_posts_done';
+	private const SKIPPED = 'shakewell_clone_posts_skipped';
 
 	/**
 	 * Registers hooks. Called on plugins_loaded.
@@ -29,6 +30,7 @@ final class Plugin {
 		add_filter( 'page_row_actions', array( self::class, 'row_actions' ), 10, 2 );
 		add_action( 'admin_init', array( self::class, 'register_bulk' ) );
 		add_action( 'admin_notices', array( self::class, 'notice' ) );
+		add_filter( 'removable_query_args', array( self::class, 'removable_args' ) );
 		add_action( 'post_submitbox_misc_actions', array( self::class, 'classic_editor' ) );
 		add_action( 'enqueue_block_editor_assets', array( self::class, 'block_editor' ) );
 	}
@@ -70,7 +72,7 @@ final class Plugin {
 			$to = get_edit_post_link( $new_id, 'raw' );
 		} else {
 			$fallback = admin_url( 'edit.php?post_type=' . get_post_type( $new_id ) );
-			$to       = add_query_arg( self::NOTICE, $new_id, remove_query_arg( self::NOTICE, wp_get_referer() ? wp_get_referer() : $fallback ) );
+			$to       = add_query_arg( self::NOTICE, $new_id, remove_query_arg( array( self::NOTICE, self::SKIPPED ), wp_get_referer() ? wp_get_referer() : $fallback ) );
 		}
 
 		wp_safe_redirect( $to );
@@ -112,10 +114,14 @@ final class Plugin {
 	}
 
 	/**
-	 * Adds a Clone bulk action to every copyable type's list screen.
+	 * Adds a Clone bulk action to the list screen of every type the current user can create.
 	 */
 	public static function register_bulk(): void {
 		foreach ( Cloner::types() as $type ) {
+			$object = get_post_type_object( $type );
+			if ( ! $object || ! current_user_can( $object->cap->create_posts ) ) {
+				continue; // The action would do nothing for this user.
+			}
 			add_filter(
 				'bulk_actions-edit-' . $type,
 				static function ( $actions ) {
@@ -124,65 +130,107 @@ final class Plugin {
 				}
 			);
 			// Core has already checked the bulk-posts nonce when this filter runs.
-			add_filter(
-				'handle_bulk_actions-edit-' . $type,
-				static function ( $redirect, $action, $ids ) {
-					if ( self::BULK !== $action ) {
-						return $redirect;
-					}
-					$new = array();
-					foreach ( $ids as $id ) {
-						$copy = Cloner::copy( (int) $id );
-						if ( ! is_wp_error( $copy ) ) {
-							$new[] = $copy;
-						}
-					}
-					return add_query_arg( self::NOTICE, implode( ',', $new ), $redirect );
-				},
-				10,
-				3
-			);
+			add_filter( 'handle_bulk_actions-edit-' . $type, array( self::class, 'handle_bulk' ), 10, 3 );
 		}
+	}
+
+	/**
+	 * Copies the selected posts and reports how many were copied and how many were skipped.
+	 *
+	 * @param string $redirect List screen URL to go back to.
+	 * @param string $action   Bulk action name.
+	 * @param int[]  $ids      Selected post IDs.
+	 * @return string
+	 */
+	public static function handle_bulk( $redirect, $action, $ids ): string {
+		if ( self::BULK !== $action ) {
+			return $redirect;
+		}
+		$new     = array();
+		$skipped = 0;
+		foreach ( $ids as $id ) {
+			$copy = Cloner::copy( (int) $id );
+			if ( is_wp_error( $copy ) ) {
+				++$skipped;
+			} else {
+				$new[] = $copy;
+			}
+		}
+		return add_query_arg(
+			array(
+				self::NOTICE  => implode( ',', $new ),
+				self::SKIPPED => $skipped,
+			),
+			$redirect
+		);
+	}
+
+	/**
+	 * Lets WordPress drop the notice arguments from the address bar, so a refresh does not show the notice again.
+	 *
+	 * @param string[] $args Query arguments to remove.
+	 * @return string[]
+	 */
+	public static function removable_args( $args ): array {
+		return array_merge( (array) $args, array( self::NOTICE, self::SKIPPED ) );
 	}
 
 	/**
 	 * Confirms new copies on the list screen.
 	 */
 	public static function notice(): void {
-		if ( empty( $_GET[ self::NOTICE ] ) || ! is_string( $_GET[ self::NOTICE ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only.
-			return;
-		}
-
-		$ids = array_filter( array_map( 'absint', explode( ',', sanitize_text_field( wp_unslash( $_GET[ self::NOTICE ] ) ) ) ), static fn( $id ) => current_user_can( 'edit_post', $id ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		if ( ! $ids ) {
-			return;
-		}
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- display only.
+		$raw     = isset( $_GET[ self::NOTICE ] ) && is_string( $_GET[ self::NOTICE ] ) ? sanitize_text_field( wp_unslash( $_GET[ self::NOTICE ] ) ) : '';
+		$skipped = isset( $_GET[ self::SKIPPED ] ) ? absint( $_GET[ self::SKIPPED ] ) : 0;
+		// phpcs:enable
+		$ids = array_filter( array_map( 'absint', explode( ',', $raw ) ), static fn( $id ) => current_user_can( 'edit_post', $id ) );
 
 		if ( 1 === count( $ids ) ) {
-			$id      = reset( $ids );
-			$message = sprintf(
-				/* translators: %s: link to the new draft. */
-				esc_html__( 'Draft copy created: %s', 'shakewell-clone-posts' ),
-				'<a href="' . esc_url( get_edit_post_link( $id ) ) . '">' . esc_html( get_the_title( $id ) ) . '</a>'
-			);
-		} else {
-			$message = esc_html(
+			$id = reset( $ids );
+			wp_admin_notice(
 				sprintf(
-					/* translators: %d: number of drafts. */
-					_n( '%d draft copy created.', '%d draft copies created.', count( $ids ), 'shakewell-clone-posts' ),
-					count( $ids )
+					/* translators: %s: link to the new draft. */
+					esc_html__( 'Draft copy created: %s', 'shakewell-clone-posts' ),
+					'<a href="' . esc_url( get_edit_post_link( $id ) ) . '">' . esc_html( get_the_title( $id ) ) . '</a>'
+				),
+				array(
+					'type'        => 'success',
+					'dismissible' => true,
+					'attributes'  => array( 'role' => 'status' ),
+				)
+			);
+		} elseif ( $ids ) {
+			wp_admin_notice(
+				esc_html(
+					sprintf(
+						/* translators: %d: number of drafts. */
+						_n( '%d draft copy created.', '%d draft copies created.', count( $ids ), 'shakewell-clone-posts' ),
+						count( $ids )
+					)
+				),
+				array(
+					'type'        => 'success',
+					'dismissible' => true,
+					'attributes'  => array( 'role' => 'status' ),
 				)
 			);
 		}
 
-		wp_admin_notice(
-			$message,
-			array(
-				'type'        => 'success',
-				'dismissible' => true,
-				'attributes'  => array( 'role' => 'status' ),
-			)
-		);
+		if ( $skipped ) {
+			wp_admin_notice(
+				esc_html(
+					sprintf(
+						/* translators: %d: number of posts. */
+						_n( '%d post could not be copied.', '%d posts could not be copied.', $skipped, 'shakewell-clone-posts' ),
+						$skipped
+					)
+				),
+				array(
+					'type'        => 'warning',
+					'dismissible' => true,
+				)
+			);
+		}
 	}
 
 	/**

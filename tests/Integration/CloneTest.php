@@ -245,4 +245,84 @@ final class CloneTest extends WP_UnitTestCase {
 		unregister_taxonomy( 'genre' );
 		unregister_taxonomy( 'label' );
 	}
+
+	public function test_bulk_clone_copies_what_it_can_and_counts_what_it_skips(): void {
+		$ok       = $this->original();
+		$private  = $this->original( array( 'post_status' => 'private', 'post_author' => self::factory()->user->create( array( 'role' => 'administrator' ) ) ) );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'contributor' ) ) );
+		$mine     = $this->original( array( 'post_status' => 'draft', 'post_author' => get_current_user_id() ) );
+		$url      = Plugin::handle_bulk( 'https://example.test/wp-admin/edit.php', 'shakewell_clone_posts_bulk', array( $mine, $private, $ok ) );
+		parse_str( (string) wp_parse_url( $url, PHP_URL_QUERY ), $q );
+		$this->assertCount( 1, explode( ',', $q['shakewell_clone_posts_done'] ) );
+		$this->assertSame( '2', $q['shakewell_clone_posts_skipped'] );
+	}
+
+	public function test_bulk_clone_ignores_other_actions(): void {
+		$this->assertSame( 'https://example.test/', Plugin::handle_bulk( 'https://example.test/', 'trash', array( $this->original() ) ) );
+	}
+
+	public function test_bulk_action_is_offered_only_to_users_who_can_create_the_type(): void {
+		Plugin::register_bulk();
+		$this->assertArrayHasKey( 'shakewell_clone_posts_bulk', apply_filters( 'bulk_actions-edit-post', array() ) );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+		remove_all_filters( 'bulk_actions-edit-post' );
+		Plugin::register_bulk();
+		$this->assertArrayNotHasKey( 'shakewell_clone_posts_bulk', apply_filters( 'bulk_actions-edit-post', array() ) );
+	}
+
+	public function test_notice_arguments_are_removable(): void {
+		$args = apply_filters( 'removable_query_args', array( 'existing' ) );
+		$this->assertContains( 'existing', $args );
+		$this->assertContains( 'shakewell_clone_posts_done', $args );
+		$this->assertContains( 'shakewell_clone_posts_skipped', $args );
+	}
+
+	private function notice_html( array $get ): string {
+		$_GET = $get;
+		ob_start();
+		Plugin::notice();
+		return (string) ob_get_clean();
+	}
+
+	public function test_notice_names_one_draft_many_drafts_and_skipped_posts(): void {
+		$a = $this->copy( $this->original() );
+		$b = $this->copy( $this->original() );
+		$this->assertStringContainsString( 'Draft copy created', $this->notice_html( array( 'shakewell_clone_posts_done' => (string) $a ) ) );
+		$this->assertStringContainsString( '2 draft copies created.', $this->notice_html( array( 'shakewell_clone_posts_done' => "$a,$b" ) ) );
+		$html = $this->notice_html( array( 'shakewell_clone_posts_done' => (string) $a, 'shakewell_clone_posts_skipped' => '3' ) );
+		$this->assertStringContainsString( '3 posts could not be copied.', $html );
+		$this->assertStringContainsString( 'Draft copy created', $html );
+		$this->assertStringContainsString( '1 post could not be copied.', $this->notice_html( array( 'shakewell_clone_posts_skipped' => '1' ) ) );
+		$this->assertSame( '', $this->notice_html( array() ) );
+		$this->assertSame( '', $this->notice_html( array( 'shakewell_clone_posts_done' => 'abc' ) ) );
+		$_GET = array();
+	}
+
+	public function test_row_actions_are_added_only_when_the_user_can_clone(): void {
+		$post    = get_post( $this->original() );
+		$actions = Plugin::row_actions( array(), $post );
+		$this->assertArrayHasKey( 'shakewell_clone', $actions );
+		$this->assertArrayHasKey( 'shakewell_draft', $actions );
+		$this->assertStringContainsString( 'shakewell_clone_posts_', $actions['shakewell_clone'] );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+		$this->assertSame( array(), Plugin::row_actions( array(), $post ) );
+	}
+
+	public function test_classic_editor_links_to_the_copy_and_back_to_the_original(): void {
+		$id  = $this->original();
+		$new = $this->copy( $id );
+		ob_start();
+		Plugin::classic_editor( get_post( $new ) );
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'Copy to a new draft', $html );
+		$this->assertStringContainsString( 'Copy of:', $html );
+		$this->assertStringContainsString( 'post=' . $id, $html );
+	}
+
+	public function test_block_editor_script_is_loaded_with_the_links_for_a_post(): void {
+		$GLOBALS['post'] = get_post( $this->original() );
+		Plugin::block_editor();
+		$this->assertTrue( wp_script_is( 'shakewell-clone-posts-editor', 'enqueued' ) );
+		$this->assertStringContainsString( 'copyUrl', (string) wp_scripts()->print_inline_script( 'shakewell-clone-posts-editor', 'before', false ) );
+	}
 }
