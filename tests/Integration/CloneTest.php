@@ -16,6 +16,13 @@ final class CloneTest extends WP_UnitTestCase {
 
 	private int $editor;
 
+	public function tear_down(): void {
+		$_GET = array();
+		unset( $GLOBALS['post'] );
+		wp_dequeue_script( 'shakewell-clone-posts-editor' );
+		parent::tear_down();
+	}
+
 	public function set_up(): void {
 		parent::set_up();
 		$this->editor = self::factory()->user->create( array( 'role' => 'editor' ) );
@@ -247,14 +254,18 @@ final class CloneTest extends WP_UnitTestCase {
 	}
 
 	public function test_bulk_clone_copies_what_it_can_and_counts_what_it_skips(): void {
-		$ok       = $this->original();
-		$private  = $this->original( array( 'post_status' => 'private', 'post_author' => self::factory()->user->create( array( 'role' => 'administrator' ) ) ) );
+		$ok      = $this->original();
+		$private = $this->original( array( 'post_status' => 'private', 'post_author' => self::factory()->user->create( array( 'role' => 'administrator' ) ) ) );
 		wp_set_current_user( self::factory()->user->create( array( 'role' => 'contributor' ) ) );
-		$mine     = $this->original( array( 'post_status' => 'draft', 'post_author' => get_current_user_id() ) );
-		$url      = Plugin::handle_bulk( 'https://example.test/wp-admin/edit.php', 'shakewell_clone_posts_bulk', array( $mine, $private, $ok ) );
+		$mine = $this->original( array( 'post_status' => 'draft', 'post_author' => get_current_user_id() ) );
+		$url  = Plugin::handle_bulk( 'https://example.test/wp-admin/edit.php', 'shakewell_clone_posts_bulk', array( $mine, $private, $ok ) );
 		parse_str( (string) wp_parse_url( $url, PHP_URL_QUERY ), $q );
 		$this->assertCount( 1, explode( ',', $q['shakewell_clone_posts_done'] ) );
 		$this->assertSame( '2', $q['shakewell_clone_posts_skipped'] );
+	}
+
+	public function test_bulk_clone_leaves_out_the_skipped_count_when_nothing_was_skipped(): void {
+		$this->assertStringNotContainsString( 'skipped', Plugin::handle_bulk( 'https://example.test/wp-admin/edit.php', 'shakewell_clone_posts_bulk', array( $this->original() ) ) );
 	}
 
 	public function test_bulk_clone_ignores_other_actions(): void {
@@ -295,7 +306,6 @@ final class CloneTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( '1 post could not be copied.', $this->notice_html( array( 'shakewell_clone_posts_skipped' => '1' ) ) );
 		$this->assertSame( '', $this->notice_html( array() ) );
 		$this->assertSame( '', $this->notice_html( array( 'shakewell_clone_posts_done' => 'abc' ) ) );
-		$_GET = array();
 	}
 
 	public function test_row_actions_are_added_only_when_the_user_can_clone(): void {

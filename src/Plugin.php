@@ -159,7 +159,7 @@ final class Plugin {
 		return add_query_arg(
 			array(
 				self::NOTICE  => implode( ',', $new ),
-				self::SKIPPED => $skipped,
+				self::SKIPPED => $skipped ? $skipped : false, // false drops the argument.
 			),
 			$redirect
 		);
@@ -185,29 +185,26 @@ final class Plugin {
 		// phpcs:enable
 		$ids = array_filter( array_map( 'absint', explode( ',', $raw ) ), static fn( $id ) => current_user_can( 'edit_post', $id ) );
 
+		$message = '';
 		if ( 1 === count( $ids ) ) {
-			$id = reset( $ids );
-			wp_admin_notice(
-				sprintf(
-					/* translators: %s: link to the new draft. */
-					esc_html__( 'Draft copy created: %s', 'shakewell-clone-posts' ),
-					'<a href="' . esc_url( get_edit_post_link( $id ) ) . '">' . esc_html( get_the_title( $id ) ) . '</a>'
-				),
-				array(
-					'type'        => 'success',
-					'dismissible' => true,
-					'attributes'  => array( 'role' => 'status' ),
-				)
+			$id      = reset( $ids );
+			$message = sprintf(
+				/* translators: %s: link to the new draft. */
+				esc_html__( 'Draft copy created: %s', 'shakewell-clone-posts' ),
+				'<a href="' . esc_url( get_edit_post_link( $id ) ) . '">' . esc_html( get_the_title( $id ) ) . '</a>'
 			);
 		} elseif ( $ids ) {
+			$message = esc_html(
+				sprintf(
+					/* translators: %d: number of drafts. */
+					_n( '%d draft copy created.', '%d draft copies created.', count( $ids ), 'shakewell-clone-posts' ),
+					count( $ids )
+				)
+			);
+		}
+		if ( $message ) {
 			wp_admin_notice(
-				esc_html(
-					sprintf(
-						/* translators: %d: number of drafts. */
-						_n( '%d draft copy created.', '%d draft copies created.', count( $ids ), 'shakewell-clone-posts' ),
-						count( $ids )
-					)
-				),
+				$message,
 				array(
 					'type'        => 'success',
 					'dismissible' => true,
